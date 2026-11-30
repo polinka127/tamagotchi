@@ -72,6 +72,6 @@ def handle_play(message):
     bot.send_message(message.chat.id, reaction)
 
 # Запускаємо нескінченний цикл опитування серверів Telegram
-if name == "main":
+if __name__ == "__main__":
     print("PocketPet Bot успішно запущений...")
     bot.polling(none_stop=True)

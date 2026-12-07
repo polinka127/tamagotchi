@@ -1,5 +1,6 @@
 import os
 import random
+import requests
 import telebot
 from telebot import types
 from dotenv import load_dotenv
@@ -24,6 +25,15 @@ BTN_PLAY = "🎾 Погратися"
 BTN_STATUS = "📊 Ситість"
 BTN_HELP = "📖 Довідка"
 
+# Кнопки для живих даних з API
+BTN_FACT = "💡 Факт про тварин"
+BTN_FRIEND = "📸 Фото друга"
+
+# URL відкритих API (не потребують API-ключів)
+ANIMAL_TYPES = ["dog", "cat", "panda", "fox", "bird", "koala"]
+ANIMAL_FACT_API_URL = "https://some-random-api.com/facts/{animal}"
+TRANSLATE_API_URL = "https://api.mymemory.translated.net/get"
+
 # Назви кнопок вибору іграшки
 TOY_BALL = "⚽ М'ячик"
 TOY_BOW = "🎀 Бантик"
@@ -40,9 +50,9 @@ PLAY_COST = 20
 # Словник для зберігання рівня ситості по кожному chat_id
 satiety_by_chat: dict[int, int] = {}
 
-# Список із 5 випадкових реакцій на годування
+# Список випадкових реакцій на годування
 FEED_RESPONSES = [
-    "Ням-ням! Піксельний улюбленець з'їв смачну рибку і замуркотів.",
+    "Ням-ням! Піксельний улюбленець з'їв смачну рибку і замуркотів. Ситість відновлено!",
     "Хрум-хрум! Вихованець із задоволенням погриз хрустке печиво.",
     "Ура, обід! Твій улюбленець поїв і тепер радісно стрибає по екрану.",
     "Смакота! Вихованець випив теплого молока і вклався трохи подрімати.",
@@ -66,6 +76,76 @@ TOY_RESPONSES = {
 }
 
 
+# --- ФУНКЦІЇ ОТРИМАННЯ ЖИВИХ ДАНИХ З ВІДКРИТИХ API ---
+
+def translate_to_ukrainian(text: str) -> str:
+    """Перекладає текст з англійської на українську через відкритий API MyMemory."""
+    try:
+        params = {"q": text, "langpair": "en|uk"}
+        response = requests.get(TRANSLATE_API_URL, params=params, timeout=5)
+        response.raise_for_status()
+        data = response.json()
+        translated = data.get("responseData", {}).get("translatedText")
+        if translated:
+            return translated
+    except requests.RequestException:
+        pass
+    return text
+
+
+def fetch_pet_fact() -> str:
+    """Отримує випадковий факт про різних тварин із відкритого API та перекладає українською."""
+    animal = random.choice(ANIMAL_TYPES)
+    url = ANIMAL_FACT_API_URL.format(animal=animal)
+    try:
+        response = requests.get(url, timeout=5)
+        response.raise_for_status()
+        data = response.json()
+        english_fact = data.get("fact")
+        if english_fact:
+            return translate_to_ukrainian(english_fact)
+        return "Усі тварини люблять турботу та увагу!"
+    except requests.RequestException:
+        return "Зараз не вдалося зв'язатися з базою знань, але знай: твій улюбленець тебе обожнює!"
+
+
+def fetch_friend_photo() -> tuple[str | None, str]:
+    """Отримує посилання на фото випадкової тваринки з кількох відкритих API."""
+    sources = [
+        ("dog", "https://dog.ceo/api/breeds/image/random", "🐶 Твій улюбленець зустрів на прогулянці веселого песика!"),
+        ("cat", "https://cataas.com/cat?json=true", "🐱 Твій улюбленець подружився з пухнастим котиком!"),
+        ("fox", "https://randomfox.ca/floof/", "🦊 Твій улюбленець зустрів у лісі руду лисичку!"),
+        ("duck", "https://random-d.uk/api/v2/random", "🦆 Твій улюбленець навідався до ставка й зустрів качку!"),
+    ]
+    random.shuffle(sources)
+
+    for animal_type, url, caption in sources:
+        try:
+            response = requests.get(url, timeout=5)
+            response.raise_for_status()
+            data = response.json()
+
+            if animal_type == "dog":
+                photo_url = data.get("message")
+            elif animal_type == "cat":
+                photo_url = data.get("url")
+                if photo_url and photo_url.startswith("/"):
+                    photo_url = f"https://cataas.com{photo_url}"
+            elif animal_type == "fox":
+                photo_url = data.get("image")
+            else:
+                photo_url = data.get("url")
+
+            if photo_url:
+                return photo_url, caption
+        except requests.RequestException:
+            continue
+
+    return None, ""
+
+
+# --- ОСНОВНА ЛОГІКА БОТА ---
+
 def get_satiety(chat_id: int) -> int:
     """Повертає поточний рівень ситості для чату."""
     if chat_id not in satiety_by_chat:
@@ -87,14 +167,14 @@ def get_satiety_status_text(satiety: int) -> str:
 
 
 def create_start_menu() -> types.ReplyKeyboardMarkup:
-    """Створює стартову клавіатуру лише з однією кнопкою «Меню»."""
+    """Створює стартову клавіатуру з кнопкою Меню."""
     keyboard = types.ReplyKeyboardMarkup(resize_keyboard=True)
     keyboard.add(types.KeyboardButton(BTN_MENU))
     return keyboard
 
 
 def create_action_menu() -> types.ReplyKeyboardMarkup:
-    """Створює клавіатуру з кнопками дій після натискання «Меню»."""
+    """Створює основну клавіатуру дій улюбленця."""
     keyboard = types.ReplyKeyboardMarkup(resize_keyboard=True)
     keyboard.add(
         types.KeyboardButton(BTN_FEED),
@@ -103,6 +183,10 @@ def create_action_menu() -> types.ReplyKeyboardMarkup:
     keyboard.add(
         types.KeyboardButton(BTN_STATUS),
         types.KeyboardButton(BTN_HELP)
+    )
+    keyboard.add(
+        types.KeyboardButton(BTN_FACT),
+        types.KeyboardButton(BTN_FRIEND)
     )
     keyboard.add(
         types.KeyboardButton(BTN_MENU)
@@ -132,6 +216,8 @@ def setup_bot_commands() -> None:
         types.BotCommand("feed", "Погодувати вихованця"),
         types.BotCommand("play", "Обрати іграшку для гри"),
         types.BotCommand("status", "Перевірити рівень ситості"),
+        types.BotCommand("fact", "Цікавий факт про тварин (API)"),
+        types.BotCommand("friend", "Подивитися на друга улюбленця (API)"),
         types.BotCommand("help", "Показати інструкцію"),
     ]
     bot.set_my_commands(commands)
@@ -165,8 +251,21 @@ def send_feed_reaction(chat_id: int) -> None:
     bot.send_message(chat_id, text, reply_markup=create_action_menu())
 
 
+def send_hungry_warning(chat_id: int) -> None:
+    """Нагадує про необхідність відновити ситість, якщо вона дорівнює 0%."""
+    text = (
+        "Улюбленець занадто голодний і не має сил гратися!\n"
+        f"Рівень ситості: 0%. Спочатку віднови ситість за допомогою «{BTN_FEED}»."
+    )
+    bot.send_message(chat_id, text, reply_markup=create_action_menu())
+
+
 def send_toy_choice_menu(chat_id: int) -> None:
-    """Пропонує обрати іграшку за допомогою кнопок."""
+    """Пропонує обрати іграшку за допомогою кнопок, якщо ситість більша за 0%."""
+    if get_satiety(chat_id) <= MIN_SATIETY:
+        send_hungry_warning(chat_id)
+        return
+
     text = "Обери, чим будемо гратися сьогодні:"
     bot.send_message(chat_id, text, reply_markup=create_toy_menu())
 
@@ -174,12 +273,46 @@ def send_toy_choice_menu(chat_id: int) -> None:
 def send_play_reaction(chat_id: int, toy: str) -> None:
     """Зменшує ситість на 20% (не нижче 0%) та відправляє реакцію на гру."""
     current_satiety = get_satiety(chat_id)
+
+    if current_satiety <= MIN_SATIETY:
+        send_hungry_warning(chat_id)
+        return
+
     new_satiety = max(MIN_SATIETY, current_satiety - PLAY_COST)
     satiety_by_chat[chat_id] = new_satiety
 
     reaction = random.choice(TOY_RESPONSES[toy])
     text = f"{reaction}\nРівень ситості: {new_satiety}%"
+
+    if new_satiety == MIN_SATIETY:
+        text += f"\n\n⚠️ Рівень ситості впав до 0%! Треба погодувати улюбленця — натисни «{BTN_FEED}»."
+
     bot.send_message(chat_id, text, reply_markup=create_action_menu())
+
+
+def send_pet_fact(chat_id: int) -> None:
+    """Надсилає живий факт про тварин українською із зовнішнього API."""
+    fact = fetch_pet_fact()
+    text = f"🐾 Цікавий факт про тварин від твого улюбленця:\n\n«{fact}»"
+    bot.send_message(chat_id, text, reply_markup=create_action_menu())
+
+
+def send_friend_photo(chat_id: int) -> None:
+    """Надсилає живий знімок друга-тваринки із зовнішнього API."""
+    photo_url, caption = fetch_friend_photo()
+    if photo_url:
+        bot.send_photo(
+            chat_id,
+            photo=photo_url,
+            caption=caption,
+            reply_markup=create_action_menu()
+        )
+    else:
+        bot.send_message(
+            chat_id,
+            "Друзі зараз сховалися (API тимчасово недоступне). Спробуй пізніше!",
+            reply_markup=create_action_menu()
+        )
 
 
 def send_help_message(chat_id: int) -> None:
@@ -191,6 +324,8 @@ def send_help_message(chat_id: int) -> None:
         f"• «{BTN_FEED}» — погодувати вихованця (+{FEED_GAIN}% ситості, максимум {MAX_SATIETY}%)\n"
         f"• «{BTN_PLAY}» — обрати іграшку й погратися (-{PLAY_COST}% ситості, мінімум {MIN_SATIETY}%)\n"
         f"• «{BTN_STATUS}» — перевірити рівень ситості\n"
+        f"• «{BTN_FACT}» — дізнатися випадковий факт про тварин із живого API\n"
+        f"• «{BTN_FRIEND}» — отримати свіже фото друга улюбленця з API\n"
         f"• «{BTN_HELP}» — показати цю інструкцію\n"
         f"• «{BTN_MENU}» — ще раз показати меню кнопок"
     )
@@ -204,7 +339,8 @@ def send_menu_message(chat_id: int) -> None:
     bot.send_message(chat_id, menu_text, reply_markup=create_action_menu())
 
 
-# Обробник команди /start — показує лише кнопку «Меню»
+# --- ОБРОБНИКИ КОМАНД ---
+
 @bot.message_handler(commands=['start'])
 def handle_start(message):
     get_satiety(message.chat.id)
@@ -215,15 +351,9 @@ def handle_start(message):
     bot.send_message(message.chat.id, welcome_text, reply_markup=create_start_menu())
 
 
-# Слеш-команди
 @bot.message_handler(commands=['menu'])
 def handle_menu_command(message):
     send_menu_message(message.chat.id)
-
-
-@bot.message_handler(commands=['help'])
-def handle_help_command(message):
-    send_help_message(message.chat.id)
 
 
 @bot.message_handler(commands=['feed'])
@@ -241,7 +371,23 @@ def handle_status_command(message):
     send_satiety_status(message.chat.id)
 
 
-# Обробники натискань на кнопки меню дій
+@bot.message_handler(commands=['fact'])
+def handle_fact_command(message):
+    send_pet_fact(message.chat.id)
+
+
+@bot.message_handler(commands=['friend'])
+def handle_friend_command(message):
+    send_friend_photo(message.chat.id)
+
+
+@bot.message_handler(commands=['help'])
+def handle_help_command(message):
+    send_help_message(message.chat.id)
+
+
+# --- ОБРОБНИКИ КНОПОК ---
+
 @bot.message_handler(func=lambda message: message.text == BTN_MENU)
 def handle_menu_button(message):
     send_menu_message(message.chat.id)
@@ -260,6 +406,16 @@ def handle_play_button(message):
 @bot.message_handler(func=lambda message: message.text == BTN_STATUS)
 def handle_status_button(message):
     send_satiety_status(message.chat.id)
+
+
+@bot.message_handler(func=lambda message: message.text == BTN_FACT)
+def handle_fact_button(message):
+    send_pet_fact(message.chat.id)
+
+
+@bot.message_handler(func=lambda message: message.text == BTN_FRIEND)
+def handle_friend_button(message):
+    send_friend_photo(message.chat.id)
 
 
 @bot.message_handler(func=lambda message: message.text == BTN_HELP)
@@ -282,4 +438,4 @@ def handle_back_button(message):
 if __name__ == "__main__":
     setup_bot_commands()
     print("PocketPet Bot успішно запущений...")
-    bot.polling(none_stop=True)
+    bot.infinity_polling()
